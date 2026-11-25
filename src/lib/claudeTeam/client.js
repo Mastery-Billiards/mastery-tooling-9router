@@ -3,6 +3,7 @@ import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { refreshAndUpdateCredentials } from "@/app/api/usage/[connectionId]/route";
 import { CLAUDE_CLI_VERSION } from "open-sse/providers/shared.js";
+import { claudeWebFetch } from "./webFetch";
 
 export function createTeamClient(sessionKey, adminProxy = null, fetcher = proxyAwareFetch) {
   const pause = () => new Promise((resolve) => setTimeout(resolve, 500));
@@ -32,7 +33,9 @@ export function createTeamClient(sessionKey, adminProxy = null, fetcher = proxyA
         await response.body?.cancel(); await pause(); continue;
       }
       if (!response.ok) {
-        if (admin && response.status === 403 && response.headers?.get("cf-mitigated") === "challenge") {
+        const blockedPage = admin && response.status === 403 && response.text
+          ? /just a moment|attention required|challenge-platform|cf-mitigated/i.test((await response.text()).slice(0, 65536)) : false;
+        if (admin && response.status === 403 && (response.headers?.get("cf-mitigated") === "challenge" || blockedPage)) {
           throw new Error(`${label}: Cloudflare blocked the request (HTTP 403). Open Claude in the admin browser to check access, then retry Refresh data. OAuth reconnect does not replace the admin web session.`);
         }
         if (admin && response.status === 401) throw new Error(`${label}: web session expired (HTTP 401). Update the admin web session in Settings; OAuth reconnect is separate.`);
@@ -57,6 +60,7 @@ export function createTeamClient(sessionKey, adminProxy = null, fetcher = proxyA
     Referer: "https://claude.ai/admin-settings/billing",
   };
   const web = (path, options = {}) => json(`https://claude.ai/api/${path}`, { ...options,
+    directFetch: claudeWebFetch,
     headers: { ...webHeaders, ...(options.method === "PUT" ? { Origin: "https://claude.ai", Referer: "https://claude.ai/admin-settings/members" } : {}) },
   });
   const orgPath = (org, suffix) => {

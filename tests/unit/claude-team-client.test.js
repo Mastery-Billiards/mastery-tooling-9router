@@ -49,6 +49,12 @@ describe("Claude Team API client", () => {
     const expired = createTeamClient("private-session", null, vi.fn(async () => ({ ok: false, status: 401 })));
     await expect(expired.account()).rejects.toThrow("web session expired");
   });
+  it("recognizes Cloudflare HTML without a challenge header and uses the admin transport", async () => {
+    const fetch = vi.fn(async () => new Response('<html><title>Just a moment...</title></html>', { status: 403 }));
+    await expect(createTeamClient("private-session", null, fetch).account()).rejects.toThrow("Cloudflare blocked");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][1].directFetch.proxyCapable).toBe(true);
+  });
   it("matches the captured seat PUT origin and sends only the seat tier", async () => {
     const fetch = vi.fn(async () => response({})); const client = createTeamClient("web", null, fetch);
     await client.setSeat(org, org, "team_standard");
