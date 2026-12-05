@@ -95,7 +95,7 @@ async function requestAction(body) {
 export default function ClaudeTeamPage() {
   const [data, setData] = useState(null), [config, setConfig] = useState(null);
   const [sessionKey, setSessionKey] = useState(""), [orgs, setOrgs] = useState([]);
-  const [operation, setOperation] = useState(""), [error, setError] = useState(""), [notice, setNotice] = useState("");
+  const [operation, setOperation] = useState(""), [actionError, setActionError] = useState(null), [notice, setNotice] = useState("");
   const [connectionError, setConnectionError] = useState("");
   const [search, setSearch] = useState(""), [filter, setFilter] = useState("all");
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -114,14 +114,14 @@ export default function ClaudeTeamPage() {
       try {
         const view = await load(true);
         if (needsInitialInspection(view)) { setOperation("check"); setData(await requestAction({ action: "check" })); }
-      } catch (e) { if (e.message !== "Claude Team worker is busy") setError(e.message); }
+      } catch (e) { if (e.message !== "Claude Team worker is busy") setActionError({ message: e.message, at: Date.now() }); }
       finally { setOperation(""); }
     }, 0);
     const timer = setInterval(() => load().catch((e) => setConnectionError(e.message)), 10000);
     return () => { clearTimeout(initial); clearInterval(timer); };
   }, [load]);
   async function action(body) {
-    setOperation(body.action); setError(""); setNotice("");
+    setOperation(body.action); setActionError(null); setNotice("");
     try {
       const result = await requestAction(body);
       if (body.action === "discover") { setOrgs(result.organizations); setNotice(`Session belongs to ${result.email}. Select the Team organization and save.`); }
@@ -141,9 +141,13 @@ export default function ClaudeTeamPage() {
           setNotice(`Seat returned. ${result.survey.completed - result.survey.failed} accounts measured, ${result.survey.failed} failed, ${result.survey.skipped} skipped (OAuth). Waiting priority is updated for ${tier(result.survey.tier)}.`);
         } else if (body.action === "recover") setNotice("Pending transaction reconciled. Review the current seats before starting another rotation.");
       }
-    } catch (e) { setError(e.message); await load().catch(() => {}); }
+    } catch (e) { setActionError({ message: e.message, at: Date.now() }); await load().catch(() => {}); }
     finally { setOperation(""); }
   }
+  const adminAccessRecovered = actionError?.message?.startsWith("Claude admin account: access denied (HTTP 403)")
+    && data?.worker?.phase === "idle" && !data.error
+    && Date.parse(data.worker.startedAt) > actionError.at;
+  const error = adminAccessRecovered ? "" : actionError?.message;
   if (!config) return <div className="p-6" role="status">{error || "Loading Claude Team…"}</div>;
   const busy = Boolean(operation) || data.running;
   const dirty = Boolean(sessionKey.trim()) || JSON.stringify(config) !== JSON.stringify(data.config);
@@ -210,8 +214,8 @@ export default function ClaudeTeamPage() {
         <div className="grid sm:grid-cols-3 gap-4">{[["threshold", "Rotate at % remaining", 1, 30], ["resetThreshold", "Use reset at % remaining", 0, 5], ["intervalMinutes", "Check interval (minutes)", 1, 60]].map(([key, label, min, max]) => <label key={key} className={labelClass}>{label}<input type="number" min={min} max={max} className={field} value={config[key]} onChange={(e) => patch(key, Number(e.target.value))} /></label>)}</div>
         <label className="flex items-start gap-2 text-sm"><input className="mt-0.5" type="checkbox" checked={config.enabled} onChange={(e) => patch("enabled", e.target.checked)} /><span>Enable automatic seat rotation and limit resets<span className="block text-xs text-text-muted mt-1">Takes effect only after saving. Uses prepaid seats only.</span></span></label>
         <details className="rounded-lg border border-border-subtle p-3"><summary className="cursor-pointer text-sm">Advanced selection & reset rules</summary><div className="pt-4 space-y-4"><div className="grid sm:grid-cols-3 gap-4">{["fable", "weekly", "session"].map((key) => <label key={key} className={labelClass}>{key === "session" ? "5h" : key === "fable" ? "Fable" : "Weekly"} priority weight (%)<input type="number" min="0" max="100" step="1" className={field} value={Math.round(config.weights[key] * 100)} onChange={(e) => patch("weights", { ...config.weights, [key]: Number(e.target.value) / 100 })} /></label>)}</div><p className="text-xs text-text-muted">Weights are normalized automatically. New members take priority on the next allocation, without displacing a healthy seat holder.</p><label className="flex items-start gap-2 text-sm"><input className="mt-0.5" type="checkbox" checked={config.expiringReset} onChange={(e) => patch("expiringReset", e.target.checked)} /><span>Use a reset expiring within 24 hours when weekly or Fable has less than 20% left.</span></label></div></details>
-        <div className="flex flex-wrap items-center gap-2"><Button type="submit" disabled={busy} loading={operation === "configure"}>Save & refresh members</Button><Button type="button" variant="secondary" disabled={busy || !data.sessionConfigured} onClick={() => action({ action: "discover" })}>Discover organizations</Button><Button type="button" variant="ghost" disabled={busy} onClick={() => setSettingsOpen(false)}>Close</Button>{dirty && <span className="text-xs text-amber-500" role="status">Unsaved changes</span>}</div>
-        <p className="text-xs text-text-muted">First setup: save the admin and session, discover and select the organization, then save again. Refreshing data does not enable automation.</p>
+        <div className="flex flex-wrap items-center gap-2"><Button type="submit" disabled={busy} loading={operation === "configure"}>Save & refresh members</Button><Button type="button" variant="secondary" disabled={busy || !data.sessionConfigured || Boolean(sessionKey.trim()) || config.adminConnectionId !== data.config.adminConnectionId} onClick={() => action({ action: "discover" })}>Discover organizations</Button><Button type="button" variant="ghost" disabled={busy} onClick={() => setSettingsOpen(false)}>Close</Button>{dirty && <span className="text-xs text-amber-500" role="status">Unsaved changes</span>}</div>
+        <p className="text-xs text-text-muted">Save changes to the admin or web session before discovering organizations. Refreshing data does not enable automation.</p>
       </form>
       </div>
     </Modal>
@@ -237,7 +241,7 @@ export default function ClaudeTeamPage() {
       </>}
     </section>
     <section id="waiting-members" className={`${panel} scroll-mt-4`} aria-labelledby="waiting-title">
-      <div className="flex flex-wrap justify-between items-center gap-3"><div><h2 id="waiting-title" className="text-lg font-semibold">Waiting for a seat <span className="text-sm font-normal text-text-muted">{waiting.length}{search || filter !== "all" ? ` of ${data.waiting.length}` : ""}</span></h2><p className="text-xs text-text-muted mt-1">{readyCount} accounts eligible for verification · {tier(allocationTier)} · Quota is checked after receiving a seat.</p></div><div className="flex flex-wrap gap-2"><Button variant="secondary" disabled={busy || dirty || !complete || Boolean(data.pending) || !data.waiting.length} onClick={() => { setError(""); setSurveyOpen(true); }}>Measure waiting quota</Button><select aria-label="Seat tier for waiting accounts" className={field.replace("w-full", "w-auto")} value={allocationTier} onChange={(e) => setAllocationTier(e.target.value)}><option value="all">All plans</option><option value="team_standard">Standard seat</option><option value="team_tier_1">Premium seat</option></select><select aria-label="Filter waiting accounts" className={field.replace("w-full", "w-auto")} value={filter} onChange={(e) => setFilter(e.target.value)}><option value="all">All statuses</option><option value="ready">Ready to verify</option><option value="auth">Needs OAuth</option><option value="waiting">Waiting for reset</option></select></div></div>
+      <div className="flex flex-wrap justify-between items-center gap-3"><div><h2 id="waiting-title" className="text-lg font-semibold">Waiting for a seat <span className="text-sm font-normal text-text-muted">{waiting.length}{search || filter !== "all" ? ` of ${data.waiting.length}` : ""}</span></h2><p className="text-xs text-text-muted mt-1">{readyCount} accounts eligible for verification · {tier(allocationTier)} · Quota is checked after receiving a seat.</p></div><div className="flex flex-wrap gap-2"><Button variant="secondary" disabled={busy || dirty || !complete || Boolean(data.pending) || !data.waiting.length} onClick={() => { setActionError(null); setSurveyOpen(true); }}>Measure waiting quota</Button><select aria-label="Seat tier for waiting accounts" className={field.replace("w-full", "w-auto")} value={allocationTier} onChange={(e) => setAllocationTier(e.target.value)}><option value="all">All plans</option><option value="team_standard">Standard seat</option><option value="team_tier_1">Premium seat</option></select><select aria-label="Filter waiting accounts" className={field.replace("w-full", "w-auto")} value={filter} onChange={(e) => setFilter(e.target.value)}><option value="all">All statuses</option><option value="ready">Ready to verify</option><option value="auth">Needs OAuth</option><option value="waiting">Waiting for reset</option></select></div></div>
       <p className="text-xs text-text-muted my-3">{allocationTier === "all" ? "Ordered by next-seat priority: known usable quota first, then accounts needing verification, then accounts waiting for reset. Within each group, the best priority rank across eligible plans comes first. The next seat’s plan determines the actual selection. Quota columns show the last recorded measurement and its plan; balances from different plans are never combined." : "Candidates and quota below apply to the selected tier. ~ = estimate from that tier. Another tier’s measurement or a stale balance is not presented as current quota."}</p>
       {data.survey && <p role="status" className="text-xs text-text-muted mb-3">Last quota scan · {tier(data.survey.tier)} · {data.survey.status} · {data.survey.completed} / {data.survey.total} checked · {data.survey.failed} failed · {data.survey.skipped} skipped{data.survey.completedAt ? ` · ${date(data.survey.completedAt)}` : ""}</p>}
       <MemberList config={data.config} members={waiting} waiting busy={busy} loaded={Boolean(data.lastCheckedAt)} filtered={Boolean(search) || filter !== "all"} />
