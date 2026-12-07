@@ -12,7 +12,9 @@ export async function reconnectClaude(connectionId, exchange) {
   if (!unlock) throw new Error("Claude Team worker is busy. Wait for it to finish, then retry");
   try {
     const current = await getProviderConnectionById(connectionId);
-    if (!current || current.provider !== "claude" || current.authType !== "oauth") throw new Error("Claude OAuth connection not found");
+    if (!current || current.provider !== "claude" || current.authType !== "oauth") {
+      throw Object.assign(new Error("Claude OAuth connection not found"), { code: "RECONNECT_NOT_FOUND" });
+    }
     const state = await teamStore.get("state", { members: {}, history: [] });
     if ([state.pending?.sourceId, state.pending?.targetId].includes(connectionId)) throw new Error("Recover the pending seat operation before reconnecting this account");
     const config = await teamStore.get("config", {});

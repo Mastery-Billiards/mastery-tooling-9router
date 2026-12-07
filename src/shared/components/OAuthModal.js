@@ -36,7 +36,7 @@ const PASTE_TOKEN_PROVIDERS = {
  * - Localhost: Auto callback via popup message
  * - Remote: Manual paste callback URL
  */
-export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, onClose, oauthMeta, idcConfig, reconnectConnection = null }) {
+export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, onClose, oauthMeta, idcConfig, reconnectConnection, reconnectConnectionId }) {
   const [step, setStep] = useState("waiting"); // waiting | input | success | error
   const [authData, setAuthData] = useState(null);
   const [callbackUrl, setCallbackUrl] = useState("");
@@ -95,11 +95,11 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
           redirectUri: authData.redirectUri,
           codeVerifier: authData.codeVerifier,
           state,
-          ...(reconnectConnection ? { connectionId: reconnectConnection.id } : {}),
           // Zed: thread the login attempt's system_id so the stored
           // connection keeps the id sent to zed.dev (see register-session).
           ...(authData.systemId ? { systemId: authData.systemId } : {}),
           ...(oauthMeta ? { meta: oauthMeta } : {}),
+          ...(reconnectConnectionId ? { reconnectConnectionId } : {}),
         }),
       });
 
@@ -112,7 +112,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
       setError(err.message);
       setStep("error");
     }
-  }, [authData, provider, oauthMeta, reconnectConnection]);
+  }, [authData, provider, oauthMeta, reconnectConnectionId]);
 
   const completeXaiManualCode = useCallback(async (code) => {
     if (!authData?.state) return;
@@ -164,7 +164,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         const res = await fetch(`/api/oauth/${provider}/poll`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ deviceCode, codeVerifier, extraData }),
+          body: JSON.stringify({ deviceCode, codeVerifier, extraData, ...(reconnectConnectionId ? { reconnectConnectionId } : {}) }),
         });
 
         const data = await res.json();
@@ -195,7 +195,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     setError("Authorization timeout");
     setStep("error");
     setPolling(false);
-  }, [provider]);
+  }, [provider, reconnectConnectionId]);
 
   // Stop the proxy owned by THIS modal session, at most once. Re-renders,
   // repeated closes, and post-completion calls are all no-ops by construction.
@@ -762,7 +762,9 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   const isXaiProvider = provider === "xai";
   const isKimchiProvider = provider === "kimchi";
   const deviceLoginUrl = deviceData?.verification_uri_complete || deviceData?.verification_uri || "";
-  const modalTitle = reconnectConnection ? `Reconnect ${providerInfo.name}` : isXaiProvider ? "Connect Grok Build OAuth" : `Connect ${providerInfo.name}`;
+  const modalTitle = reconnectConnectionId
+    ? `Reconnect ${providerInfo.name}`
+    : isXaiProvider ? "Connect Grok Build OAuth" : `Connect ${providerInfo.name}`;
   const manualPlaceholder = isXaiProvider
     ? "http://127.0.0.1:56121/callback?code=... or copied code"
     : isKimchiProvider
@@ -772,7 +774,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   return (
     <Modal isOpen={isOpen} title={modalTitle} onClose={handleClose} size="lg">
       <div className="flex flex-col gap-4">
-        {reconnectConnection && <div className="rounded-lg border border-border p-3 text-sm"><b className="break-all">{reconnectConnection.email || reconnectConnection.name}</b><p className="mt-1 text-text-muted">Sign in to this same account and organization. Only its OAuth credentials are replaced; its ID, proxy, priority, history and enabled/disabled state are preserved.</p></div>}
+        {provider === "claude" && reconnectConnection && <div className="rounded-lg border border-border p-3 text-sm"><b className="break-all">{reconnectConnection.email || reconnectConnection.name}</b><p className="mt-1 text-text-muted">Sign in to this same account and organization. Only its OAuth credentials are replaced; its ID, proxy, priority, history and enabled/disabled state are preserved.</p></div>}
         {provider === "claude" && authData?.authUrl && step !== "success" && <Button variant="secondary" onClick={() => { popupRef.current = openOAuthPopup(window, authData.authUrl); setStep(popupRef.current ? "waiting" : "input"); setError(popupRef.current ? null : "Popup blocked. Allow popups for 9router and try again."); }}>Open authorization popup</Button>}
         {/* Proxy OAuth (trae/windsurf/zed): browser flow; paste-token only when configured */}
         {PROXY_OAUTH_PROVIDERS.has(provider) && (step === "waiting" || step === "input" || step === "error") && (
@@ -1021,4 +1023,6 @@ OAuthModal.propTypes = {
     startUrl: PropTypes.string,
     region: PropTypes.string,
   }),
+  /** When set, the OAuth result refreshes this existing connection instead of adding one */
+  reconnectConnectionId: PropTypes.string,
 };
