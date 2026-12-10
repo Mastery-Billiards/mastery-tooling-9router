@@ -21,9 +21,18 @@ export async function reconnectClaude(connectionId, exchange) {
       throw Object.assign(new Error("Claude OAuth connection not found"), { code: "RECONNECT_NOT_FOUND" });
     }
     const state = await teamStore.get("state", { members: {}, history: [] });
-    if ([state.pending?.sourceId, state.pending?.targetId].includes(connectionId)) throw new Error("Recover the pending seat operation before reconnecting this account");
     const config = await teamStore.get("config", {});
     const cached = state.members?.[connectionId];
+    const pending = state.pending;
+    if (pending && [pending.sourceId, pending.targetId].includes(connectionId)) {
+      const savedId = current.providerSpecificData?.claudeAccountId;
+      // Recovery still owns the seat journal. A paused transfer can accept new
+      // credentials only for the member and organization it already references.
+      if (pending.type !== "seat" || config.enabled !== false || !config.orgId ||
+          pending.orgId !== config.orgId || !cached?.memberId || (savedId && savedId !== cached.memberId)) {
+        throw new Error("Recover the pending seat operation before reconnecting this account");
+      }
+    }
     const proxy = await resolveConnectionProxyConfig(current.providerSpecificData);
     async function profile(accessToken) {
       const response = await proxyAwareFetch("https://api.anthropic.com/api/oauth/profile", {

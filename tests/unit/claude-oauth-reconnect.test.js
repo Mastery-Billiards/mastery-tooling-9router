@@ -7,15 +7,16 @@ vi.mock("@/lib/network/connectionProxy", () => ({ resolveConnectionProxyConfig: 
 vi.mock("@/lib/claudeTeam/store", () => ({ acquireTeamLock: m.lock, teamStore: { get: m.storeGet, set: m.storeSet } }));
 import { reconnectClaude } from "../../src/lib/oauth/reconnectClaude.js";
 
-let connection, state, exchange;
+let connection, state, exchange, config;
 beforeEach(() => {
   vi.resetAllMocks();
+  config = { orgId: "org", enabled: true };
   connection = { id: "c", provider: "claude", authType: "oauth", name: "Custom label", isActive: false, priority: 7, accessToken: "old", providerSpecificData: { connectionProxyPoolId: "pool" } };
   state = { members: { c: { memberId: "account", email: "member@example.org", seatTier: "unassigned", snapshot: { weekly: { remaining: 40 } }, error: "401", identityVerified: false } }, history: [{ id: "prior" }] };
   m.get.mockImplementation(async () => structuredClone(connection));
   m.update.mockImplementation(async (id, patch) => ({ ...connection, ...patch, id }));
   m.lock.mockResolvedValue(m.unlock);
-  m.storeGet.mockImplementation(async (key) => structuredClone(key === "state" ? state : { orgId: "org" }));
+  m.storeGet.mockImplementation(async (key) => structuredClone(key === "state" ? state : config));
   m.proxy.mockResolvedValue({ connectionProxyPoolId: "pool" });
   m.fetch.mockResolvedValue({ ok: true, json: async () => ({ account: { uuid: "account", email: "member@example.org" }, organization: { uuid: "org" } }) });
   exchange = vi.fn(async () => ({ accessToken: "new", refreshToken: "refresh", expiresIn: 3600 }));
@@ -64,6 +65,25 @@ describe("Claude OAuth reconnect", () => {
     state.pending = { sourceId: "c", targetId: "other" };
     await expect(reconnectClaude("c", exchange)).rejects.toThrow("pending seat operation");
     expect(exchange).not.toHaveBeenCalled(); expect(m.update).not.toHaveBeenCalled();
+  });
+  it("reconnects the same member with a paused seat transfer and preserves the recovery journal", async () => {
+    config.enabled = false;
+    state.pending = { type: "seat", orgId: "org", sourceId: "c", targetId: "other" };
+    await reconnectClaude("c", exchange);
+    expect(m.update).toHaveBeenCalledOnce();
+    expect(m.update.mock.calls[0][1]).not.toHaveProperty("isActive");
+    expect(m.storeSet.mock.calls[0][1].pending).toEqual(state.pending);
+  });
+  it.each([
+    [true, "org", "account"],
+    [false, "other", "account"],
+    [false, "org", null],
+  ])("blocks a transfer with active automation or ambiguous identity", async (enabled, orgId, memberId) => {
+    config.enabled = enabled;
+    state.pending = { type: "seat", orgId, targetId: "c" };
+    state.members.c.memberId = memberId;
+    await expect(reconnectClaude("c", exchange)).rejects.toThrow("pending seat operation");
+    expect(exchange).not.toHaveBeenCalled();
   });
   it("never trusts an editable display name when old credentials cannot identify a legacy connection", async () => {
     state.members = {}; connection.name = "member@example.org";
