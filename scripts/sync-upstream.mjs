@@ -100,6 +100,16 @@ try {
       if (fs.existsSync(path.join(root, name))) fs.copyFileSync(path.join(root, name), path.join(releaseRoot, name));
     }
     status("installing", { sha }); await command("npm", ["install", "--no-audit", "--no-fund"], releaseRoot);
+    // A release nested in this checkout can otherwise resolve an incompatible
+    // native compiler from the parent node_modules if npm skips the optional binary.
+    if (process.platform === "darwin") {
+      const name = `@next/swc-darwin-${process.arch}`;
+      const modules = path.join(releaseRoot, "node_modules");
+      const required = readJson(path.join(modules, "next/package.json"))?.optionalDependencies?.[name];
+      if (required && readJson(path.join(modules, name, "package.json"))?.version !== required) {
+        await command("npm", ["install", "--no-save", "--no-audit", "--no-fund", `${name}@${required}`], releaseRoot);
+      }
+    }
     status("building", { sha });
     // Next's collection workers initialize the DB while building, too. Keep the
     // whole build on temporary data, not just the candidate health process.
