@@ -8,7 +8,12 @@ import { teamStore, acquireTeamLock } from "@/lib/claudeTeam/store";
 
 // Never deduplicate a reconnect by editable display name or create a new row.
 export async function reconnectClaude(connectionId, exchange) {
-  const unlock = await acquireTeamLock();
+  const deadline = Date.now() + 60000;
+  let unlock = await acquireTeamLock();
+  while (!unlock && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    unlock = await acquireTeamLock();
+  }
   if (!unlock) throw new Error("Claude Team worker is busy. Wait for it to finish, then retry");
   try {
     const current = await getProviderConnectionById(connectionId);

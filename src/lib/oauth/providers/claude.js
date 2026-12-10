@@ -27,6 +27,7 @@ const claude = {
     }
 
     const response = await fetch(config.tokenUrl, {
+      signal: AbortSignal.timeout(25000),
       method: "POST",
       headers: {
         "Content-Type": "application/json",

@@ -5,6 +5,21 @@ import { refreshAndUpdateCredentials } from "@/app/api/usage/[connectionId]/rout
 import { CLAUDE_CLI_VERSION } from "open-sse/providers/shared.js";
 import { claudeWebFetch } from "./webFetch";
 
+// Some fetch adapters can stall before they start observing the signal.
+async function readWithDeadline(fetcher, url, options, proxy) {
+  const { signal } = options;
+  let abort;
+  const deadline = new Promise((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    return await Promise.race([fetcher(url, options, proxy), deadline]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 export function createTeamClient(sessionKey, adminProxy = null, fetcher = proxyAwareFetch) {
   const pause = () => new Promise((resolve) => setTimeout(resolve, 500));
   const networkCodes = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EAI_AGAIN", "ENOTFOUND", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_SOCKET"]);
@@ -24,7 +39,10 @@ export function createTeamClient(sessionKey, adminProxy = null, fetcher = proxyA
     // applied remotely, so its durable intent must be reconciled by the engine.
     for (let attempt = 0; attempt < 2; attempt++) {
       let response;
-      try { response = await fetcher(url, { ...options, redirect: "error", signal: AbortSignal.timeout(25000) }, proxy); }
+      try {
+        const request = { ...options, redirect: "error", signal: AbortSignal.timeout(25000) };
+        response = read ? await readWithDeadline(fetcher, url, request, proxy) : await fetcher(url, request, proxy);
+      }
       catch (error) {
         if (read && attempt === 0 && networkFailure(error).retryable) { await pause(); continue; }
         throw failure(error);

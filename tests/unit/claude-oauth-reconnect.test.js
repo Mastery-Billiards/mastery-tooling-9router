@@ -42,9 +42,25 @@ describe("Claude OAuth reconnect", () => {
     await expect(reconnectClaude("c", exchange)).rejects.toThrow("same Claude Team organization");
     expect(m.update).not.toHaveBeenCalled();
   });
-  it("does not consume an authorization code while a worker or seat transaction owns the account", async () => {
+  it("waits for the worker before exchanging the same code once", async () => {
     m.lock.mockResolvedValueOnce(null);
-    await expect(reconnectClaude("c", exchange)).rejects.toThrow("busy");
+    const pending = reconnectClaude("c", exchange);
+    expect(exchange).not.toHaveBeenCalled();
+    await pending;
+    expect(exchange).toHaveBeenCalledTimes(1);
+    expect(m.unlock).toHaveBeenCalledOnce();
+  });
+  it("does not consume an authorization code when the lock wait expires", async () => {
+    vi.useFakeTimers();
+    try {
+      m.lock.mockResolvedValue(null);
+      const assertion = expect(reconnectClaude("c", exchange)).rejects.toThrow("busy");
+      await vi.advanceTimersByTimeAsync(60000);
+      await assertion;
+      expect(exchange).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+  it("does not consume an authorization code during a pending seat operation", async () => {
     state.pending = { sourceId: "c", targetId: "other" };
     await expect(reconnectClaude("c", exchange)).rejects.toThrow("pending seat operation");
     expect(exchange).not.toHaveBeenCalled(); expect(m.update).not.toHaveBeenCalled();
